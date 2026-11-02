@@ -4,123 +4,184 @@ output: github_document
 ---
 
 ```{r}
-library(dada2)
-```
-
-
-```{r}
-path <- "" # CHANGE ME to the directory containing the fastq files after unzipping.
-list.files(path)
+library(dada2) # On charge Dada2
 ```
 
 ```{r}
-# Forward and reverse fastq filenames have format: SAMPLENAME_R1_001.fastq and SAMPLENAME_R2_001.fastq
+path <- "~/Dada2/MiSeq_SOP" # On défini le chemin où se trouve nos données.
+list.files(path) # Pour afficher nos fichiers.
+```
+
+On définit nos reads Forwards et Reverse dans les fichiers fastq
+```{r}
+
+# Pour les fichiers Forward
 fnFs <- sort(list.files(path, pattern="_R1_001.fastq", full.names = TRUE))
+
+# Pour les fichiers Reverse
 fnRs <- sort(list.files(path, pattern="_R2_001.fastq", full.names = TRUE))
+
 # Extract sample names, assuming filenames have format: SAMPLENAME_XXX.fastq
 sample.names <- sapply(strsplit(basename(fnFs), "_"), `[`, 1)
 ```
-```{r}
-plotQualityProfile(fnFs[1:2])
-```
-250pb
-ligne verte = moyenne des scores de qualité pour les 7793 seq pour chaque position
 
+On réalise des graphiques pour déterminer la qualité des séquences :
+ligne verte = moyenne des scores de qualité pour les 7793 séquences pour chaque position.
+Généralement on prends la limite à 30, ce qui correspond à une probabilité d'erreur de 0.1%.
+En dessous le risque d'erreur de séquençage augmente trop (20=1%).
 ```{r}
+# Pour les séquences Forward
+plotQualityProfile(fnFs[1:2])
+
+# Pour les séquences Reverse
 plotQualityProfile(fnRs[1:2])
 ```
 
+On se sert de nos scores de qualité pour réaliser une troncature de nos séquences de sortes à ce qu'elles se chevauchent et que la probabilité d'erreur soit peu élevée.
 ```{r}
-# Place filtered files in filtered/ subdirectory
+# On crée un chemin qui mène au dossier où sont les fichiers filtrés.
 filtFs <- file.path(path, "filtered", paste0(sample.names, "_F_filt.fastq.gz"))
 filtRs <- file.path(path, "filtered", paste0(sample.names, "_R_filt.fastq.gz"))
+
+# On identifie les fichiers filtrés selon qu'ils correspondent aux séquences Forward ou Reverse.
 names(filtFs) <- sample.names
 names(filtRs) <- sample.names
 ```
 
 ```{r}
+# On crée le filtre pour nos séquences avec les longueurs déterminées grâce aux scores de qualité.
 out <- filterAndTrim(fnFs, filtFs, fnRs, filtRs, truncLen=c(240,160),
               maxN=0, maxEE=c(2,2), truncQ=2, rm.phix=TRUE,
               compress=TRUE, multithread=FALSE) # On Windows set multithread=FALSE (only needed for filterAndTrim)
 head(out)
+# Nos fichiers retenus sont alors envoyés dans la dossier filtré.
 ```
+
+On se sert de Dada2 pour estimer les erreurs de séquençage sur les fichiers filtrés.
+Cela permet de faire la différence entre des erreurs de séquençage et de vraies différences biologiques.
 ```{r}
+# Pour les fichiers Forward
 errF <- learnErrors(filtFs, multithread=TRUE)
 ```
 ```{r}
+# Pour les fichiers Reverse
 errR <- learnErrors(filtRs, multithread=TRUE)
 ```
+
+On peut ensuite visualiser les résultats du modèle d'erreurs.
 ```{r}
 plotErrors(errF, nominalQ=TRUE)
 ```
+
+On applique alors le modèle à nos données
 ```{r}
+# Pour les séquences Forward
 dadaFs <- dada(filtFs, err=errF, multithread=TRUE)
+```
+```{r}
+# Pour les séquences Reverse
+dadaRs <- dada(filtRs, err=errR, multithread=TRUE)
 ```
 
 ```{r}
-dadaRs <- dada(filtRs, err=errR, multithread=TRUE)
-```
-```{r}
+# Nous permet de regarder le résultat du premier échantillon
 dadaFs[[1]]
 ```
 
+On peut alors fuisonner les séquences Forward et Reverse filtrées selon leurs régions de chevauchement.
 ```{r}
 mergers <- mergePairs(dadaFs, filtFs, dadaRs, filtRs, verbose=TRUE)
-# Inspect the merger data.frame from the first sample
+
+# On peut observer le résultat pour le premier échantillon
 head(mergers[[1]])
 ```
+
+On crée alors un tableau de séquences pour voir le nombre lecture de chacune des séquences pour chaque échantillon.
 ```{r}
 seqtab <- makeSequenceTable(mergers)
+
+# On regarde alors les dimensions du tableau 
 dim(seqtab)
 ```
 
 ```{r}
-# Inspect distribution of sequence lengths
+# On regarde la distribution de la longueur des séquence, c'est-à-dire le nombre de séquence pour chaque longueur obtenue
 table(nchar(getSequences(seqtab)))
 ```
 
+On peut retirer les chimères produite lors de la PCR. Elles sont identifiée par la méthode consensus qui compare les résultats des échantillons entre eux.
 ```{r}
 seqtab.nochim <- removeBimeraDenovo(seqtab, method="consensus", multithread=TRUE, verbose=TRUE)
 dim(seqtab.nochim)
 ```
+
+On calcul alors la proportion de séquences conservées après élimination des chimères.
+Plus une valeur est proche de 1 plus les séquences ont été conservées et donc moins de chimères ont été détectées.
 ```{r}
 sum(seqtab.nochim)/sum(seqtab)
+#Ici notre score est de 0.9627 soit 96.27% donc peut de chimères ont été détectées.
 ```
+
+On extrait le nombre de séquences uniques détectées dans Dada2
 ```{r}
 getN <- function(x) sum(getUniques(x))
+
+# On réalise un tableau répertoriant les différentes séquences conervées au fur et à mesure des différents tests. Cela nous permet de voir si nos coniditions n'étaient pas trop strictes par exemple.
 track <- cbind(out, sapply(dadaFs, getN), sapply(dadaRs, getN), sapply(mergers, getN), rowSums(seqtab.nochim))
-# If processing a single sample, remove the sapply calls: e.g. replace sapply(dadaFs, getN) with getN(dadaFs)
+
+# Chaque colonne comporte le nom du "test" (séquences de base = input, séquences filtrées= filtered...)
+
 colnames(track) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+# Chaque ligne aura le nom de la séquence concernée
 rownames(track) <- sample.names
+
+# on affiche les premières lignes du tableau
 head(track)
 ```
 
+On télécharge ensuite la base Silva pour attribuer un genre à nos échantillons.
 ```{bash}
 wget https://zenodo.org/records/14169026/files/silva_nr99_v138.2_toGenus_trainset.fa.gz
 ```
-
+Puis on télécharge la base pour attribuer les espèces.
 ```{bash}
 wget https://zenodo.org/records/14169026/files/silva_v138.2_assignSpecies.fa.gz
 ```
-#Assignement de la taxonomie
+
+Assignement de la taxonomie
 ```{r}
+# On assigne à nos échantillons les différents rangs taxonomiques.
 taxa <- assignTaxonomy(seqtab.nochim, "~/Dada2/silva_nr99_v138.2_toGenus_trainset.fa.gz", multithread=TRUE)
 
 taxa <- addSpecies(taxa, "~/Dada2/silva_v138.2_assignSpecies.fa.gz")
 
-taxa.print <- taxa # Removing sequence rownames for display only
-rownames(taxa.print) <- NULL
+# On peut créer un tableau taxonomique
+taxa.print <- taxa
+rownames(taxa.print) <- NULL # Pour un affichage plus clair, on peut supprimer les noms des lignes
+
+# On affiche ensuite notre tableau
 head(taxa.print)
 ```
+
 #Evaluation de la précision de Dada2
 ```{r}
-unqs.mock <- seqtab.nochim["Mock",]
-unqs.mock <- sort(unqs.mock[unqs.mock>0], decreasing=TRUE) # Drop ASVs absent in the Mock
+# On utilise une communauté connue que l'on compare à nos résultats afin d'évaluer la précision de Dada2. Mock est le nom de l'échantillon témoin utilisé.
+unqs.mock <- seqtab.nochim["Mock", ] # Se base sur les résultats sans les chimères.
+
+unqs.mock <- sort(unqs.mock[unqs.mock>0], decreasing=TRUE) # Ne tient pas compte des séquences non présentes dans "Mock" et tri les résultats par ordre d'abondance décroissant.
+
+# on peut afficher les résultats des séquences présentes dans l'échantillon "Mock"
 cat("DADA2 inferred", length(unqs.mock), "sample sequences present in the Mock community.\n")
 ```
+
 ```{r}
+# On peut extraire les séquences en spécifiant le chemin où se trouve les données.
 mock.ref <- getSequences(file.path(path, "HMP_MOCK.v35.fasta"))
+
+# On compare alors les résultats en créant une fonction qui recherche une correspondance exacte entre séquences.
 match.ref <- sum(sapply(names(unqs.mock), function(x) any(grepl(x, mock.ref))))
+
+# On affiche nos résultats
 cat("Of those,", sum(match.ref), "were exact matches to the expected reference sequences.\n")
 ```
 
@@ -132,56 +193,87 @@ install.packages("igraph", type = "source")
 BiocManager::install("phyloseq", update = FALSE)
 ```
 
+On charge alors Phyloseq et les packages associés et on défini le thème de base.
 ```{r}
 library(phyloseq); packageVersion("phyloseq")
 library(Biostrings); packageVersion("Biostrings")
 library(ggplot2); packageVersion("ggplot2")
 theme_set(theme_bw())
 
+# On peut extraire les noms de nos échantillons ainsi que les informations associées
 samples.out <- rownames(seqtab.nochim)
-subject <- sapply(strsplit(samples.out, "D"), `[`, 1)
-gender <- substr(subject,1,1)
+subject <- sapply(strsplit(samples.out, "D"), `[`, 1) # Extrait l'identifiant de la séquence
+gender <- substr(subject,1,1) # Extrait le genre
 subject <- substr(subject,2,999)
-day <- as.integer(sapply(strsplit(samples.out, "D"), `[`, 2))
+day <- as.integer(sapply(strsplit(samples.out, "D"), `[`, 2)) # Extrait le jour de prélèvement
+
+# On peut alors créer un tableau qui regroupe clairement ces informations, chaque ligne est une séquence avec son identifiant et chaque colonne une information sur celle-ci.
 samdf <- data.frame(Subject=subject, Gender=gender, Day=day)
+
+# On peut créer des catégories temporelles en fonction du jour de prélèvement.
 samdf$When <- "Early"
 samdf$When[samdf$Day>100] <- "Late"
+
+# Relie les données aux séquences
 rownames(samdf) <- samples.out
 ```
+
+On crée ensuite un objet phyloseq contenant toutes les informations choisies précédement
 ```{r}
 ps <- phyloseq(otu_table(seqtab.nochim, taxa_are_rows=FALSE),
                sample_data(samdf),
                tax_table(taxa))
-ps <- prune_samples(sample_names(ps) != "Mock", ps) # Remove mock sample
+ps <- prune_samples(sample_names(ps) != "Mock", ps) # On peut retirer l'objet "Mock" qui n'est plus utile.
 
 dna <- Biostrings::DNAStringSet(taxa_names(ps))
 names(dna) <- taxa_names(ps)
 ps <- merge_phyloseq(ps, dna)
 taxa_names(ps) <- paste0("ASV", seq(ntaxa(ps)))
+
+# Affiche le contenu
 ps
 ```
-#Visualisation de la richesse
+
+Visualisation de la richesse
 ```{r}
+# On crée un graphique pour observer la diversité alpha
 plot_richness(ps, x="Day", measures=c("Shannon", "Simpson"), color="When")
+# Shannon nous permet d'observer l'abondance.
+# Simpson nous permet d'obsesrver la diversité à partir de la dominance des séquences.
+# Les données sont présentées selon le jour de prélèvement.
 ```
-#Ordination des données
+
+Ordination des données
 ```{r}
+# on crée une fonction afin de transformer l'abondance en proportion pour comparer les compositions microbiennes de manière indépendante du nombre de lecture.
 ps.prop <- transform_sample_counts(ps, function(otu) otu/sum(otu))
+
+# On calcule la différence de composition entre communauté avec la distance Bray.
 ord.nmds.bray <- ordinate(ps.prop, method="NMDS", distance="bray")
 
+# On sort le graphique correspondant, plus les communautés sont proches plus elles sont similaires.
 plot_ordination(ps.prop, ord.nmds.bray, color="When", title="Bray NMDS")
+# On y voit une nette séparation entre les modalités de dates donc peu de similarités.
 ```
+
 #Barplot
 ```{r}
+# On calcule l'abondance totale et on ressort les 20 échantillons les plus abondants par ordre décroissant.
 top20 <- names(sort(taxa_sums(ps), decreasing=TRUE))[1:20]
+
+# On transforme l'abondance en proportion
 ps.top20 <- transform_sample_counts(ps, function(OTU) OTU/sum(OTU))
+
+# On ne garde que les 20 premières.
 ps.top20 <- prune_taxa(top20, ps.top20)
+
+# On affiche le résultat sous forme de diagramme 
 plot_bar(ps.top20, x="Day", fill="Family") + facet_wrap(~When, scales="free_x")
+# On remarque un dominance de Muribaculaceae. On ne peut cependant pas dire si elles sont plus présentes naturellement ou si elles ont été plus séquencées que d'autres.
 ```
 
 ```{r}
-# Forward and reverse fastq filenames have format: SAMPLENAME_R1_001.fastq and SAMPLENAME_R2_001.fastq
+# On ressort les fichiers Forward et Reverse des séquences que l'on a gardées pour associer chaque fichier à son échantillon.
 fnFs <- sort(list.files(path="Data", pattern="_1.fastq", full.names = TRUE))
 fnRs <- sort(list.files(path="Data", pattern="_2.fastq", full.names = TRUE))
-# Extract sample names, assuming filenames have format: SAMPLENAME_XXX.fastq
 ```
