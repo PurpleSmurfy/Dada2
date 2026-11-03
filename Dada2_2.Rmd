@@ -271,15 +271,3 @@ ps.top20 <- prune_taxa(top20, ps.top20)
 plot_bar(ps.top20, x="Day", fill="Family") + facet_wrap(~When, scales="free_x")
 # On remarque un dominance de Muribaculaceae. On ne peut cependant pas dire si elles sont plus présentes naturellement ou si elles ont été plus séquencées que d'autres.
 ```
-
-```{r}
-# On ressort les fichiers Forward et Reverse des séquences que l'on a gardées pour associer chaque fichier à son échantillon.
-fnFs <- sort(list.files(path="Data", pattern="_1.fastq", full.names = TRUE))
-fnRs <- sort(list.files(path="Data", pattern="_2.fastq", full.names = TRUE))
-```
-
-```{r}
-head(basename(fnFs), 10)
-rownames(seqtab.nochim)
-```
-
