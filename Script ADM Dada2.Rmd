@@ -109,3 +109,119 @@ colnames(track) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "n
 rownames(track) <- sample.names
 head(track)
 ```
+
+On télécharge ensuite la base Silva pour attribuer un genre à nos échantillons.
+```{bash}
+wget https://zenodo.org/records/14169026/files/silva_nr99_v138.2_toGenus_trainset.fa.gz
+```
+
+Puis on télécharge la base pour attribuer les espèces.
+```{bash}
+wget https://zenodo.org/records/14169026/files/silva_v138.2_assignSpecies.fa.gz
+```
+
+Assignement de la taxonomie
+```{r}
+# On assigne à nos échantillons les différents rangs taxonomiques.
+taxa <- assignTaxonomy(seqtab.nochim, "~/Dada2/Data/filtered", multithread=TRUE)
+
+taxa <- addSpecies(taxa, "~/Dada2/Data/filtered")
+
+# On peut créer un tableau taxonomique
+taxa.print <- taxa
+rownames(taxa.print) <- NULL # Pour un affichage plus clair, on peut supprimer les noms des lignes
+
+# On affiche ensuite notre tableau
+head(taxa.print)
+```
+
+#Evaluation de la précision de Dada2
+
+
+#Installation phyloseq
+```{r}
+install.packages("igraph", type = "source")
+```
+```{r}
+BiocManager::install("phyloseq", update = FALSE)
+```
+
+On charge alors Phyloseq et les packages associés et on défini le thème de base.
+```{r}
+library(phyloseq); packageVersion("phyloseq")
+library(Biostrings); packageVersion("Biostrings")
+library(ggplot2); packageVersion("ggplot2")
+theme_set(theme_bw())
+
+# On peut extraire les noms de nos échantillons ainsi que les informations associées
+samples.out <- rownames(seqtab.nochim)
+subject <- sapply(strsplit(samples.out, "D"), `[`, 1) # Extrait l'identifiant de la séquence
+gender <- substr(subject,1,1) # Extrait le genre
+subject <- substr(subject,2,999)
+day <- as.integer(sapply(strsplit(samples.out, "D"), `[`, 2)) # Extrait le jour de prélèvement
+
+# On peut alors créer un tableau qui regroupe clairement ces informations, chaque ligne est une séquence avec son identifiant et chaque colonne une information sur celle-ci.
+samdf <- data.frame(Subject=subject, Gender=gender, Day=day)
+
+# On peut créer des catégories temporelles en fonction du jour de prélèvement.
+samdf$When <- "Early"
+samdf$When[samdf$Day>100] <- "Late"
+
+# Relie les données aux séquences
+rownames(samdf) <- samples.out
+```
+
+# On crée ensuite un objet phyloseq contenant toutes les informations choisies précédement
+```{r}
+ps <- phyloseq(otu_table(seqtab.nochim, taxa_are_rows=FALSE),
+               sample_data(samdf),
+               tax_table(taxa))
+
+dna <- Biostrings::DNAStringSet(taxa_names(ps))
+names(dna) <- taxa_names(ps)
+ps <- merge_phyloseq(ps, dna)
+taxa_names(ps) <- paste0("ASV", seq(ntaxa(ps)))
+
+# Affiche le contenu
+ps
+```
+
+Visualisation de la richesse
+```{r}
+# On crée un graphique pour observer la diversité alpha
+plot_richness(ps, x="Day", measures=c("Shannon", "Simpson"), color="When")
+# Shannon nous permet d'observer l'abondance.
+# Simpson nous permet d'obsesrver la diversité à partir de la dominance des séquences.
+
+```
+
+Ordination des données
+```{r}
+# on crée une fonction afin de transformer l'abondance en proportion pour comparer les compositions microbiennes de manière indépendante du nombre de lecture.
+ps.prop <- transform_sample_counts(ps, function(otu) otu/sum(otu))
+
+# On calcule la différence de composition entre communauté avec la distance Bray.
+ord.nmds.bray <- ordinate(ps.prop, method="NMDS", distance="bray")
+
+# On sort le graphique correspondant, plus les communautés sont proches plus elles sont similaires.
+plot_ordination(ps.prop, ord.nmds.bray, color="When", title="Bray NMDS")
+# On y voit une nette séparation entre les modalités de dates donc peu de similarités.
+```
+
+#Barplot
+```{r}
+# On calcule l'abondance totale et on ressort les 20 échantillons les plus abondants par ordre décroissant.
+top20 <- names(sort(taxa_sums(ps), decreasing=TRUE))[1:20]
+
+# On transforme l'abondance en proportion
+ps.top20 <- transform_sample_counts(ps, function(OTU) OTU/sum(OTU))
+
+# On ne garde que les 20 premières.
+ps.top20 <- prune_taxa(top20, ps.top20)
+
+# On affiche le résultat sous forme de diagramme 
+plot_bar(ps.top20, x="Day", fill="Family") + facet_wrap(~When, scales="free_x")
+# On remarque un dominance de Muribaculaceae. On ne peut cependant pas dire si elles sont plus présentes naturellement ou si elles ont été plus séquencées que d'autres.
+```
+
+
