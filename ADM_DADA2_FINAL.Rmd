@@ -1,0 +1,293 @@
+---
+title: "Script ADM Iléana SUBRA M1 MFA"
+output:
+  html_document:
+    df_print: paged
+---
+On commence par charger le package Dada2 qui nous permettra de réaliser les différents tests.
+```{r}
+library(dada2); packageVersion("dada2")
+```
+On télécharge nos données via le fichier "ena...sh"
+Puis on télécharge le fichier .sh
+Dans le terminal on écrit : ls ena-file-download-read_run-PRJNA1107792-fastq_ftp-20261007-0646.sh
+Puis on écrit source ena-file-download-read_run-PRJNA1107792-fastq_ftp-20261007-0646.sh
+
+On défini le chemin menant au dossier dans lequel seront mis les fichiers sous l'objet "path".
+```{r}
+path <- "~/Dada2/Data"
+```
+
+On vérifie notre liste de fichiers dans le dossier défini par notre chemin. Il y a 130 séquences x 2 donc on doit obtenir 260 séquences si tout a été téléchargé correctement.
+```{r}
+list.files(path)
+```
+
+On peut alors trier nos séquences selon qu'elles soient forward (fnFs) ou reverse (fnRs).
+```{r}
+fnFs <- sort(list.files(path, pattern="_1.fastq", full.names = TRUE)) #Forward
+fnRs <- sort(list.files(path, pattern="_2.fastq", full.names = TRUE)) #Reverse
+# La fonction "sort" permet de trier les fichier grâce à la fonction "pattern" qui permet de reconnaître les fichiers forward et reverse selon la manière dont ils se terminent dans le dossier.
+
+# On extrait les fichiers selon leur noms, en supposant que tous les noms ont le même format, c'est à dire le nom de la séquence séparée par "_".
+sample.names <- sapply(strsplit(basename(fnFs), "_"), `[`, 1)
+```
+
+On vérifie alors la qualité des reads par un graphique où les deux premiers échantillons sont affichés pour les Forward. Cela permet de définir la limite de troncage grâce à la ligne verte montrant le score de qualité. On retient une longueur pour laquelle le score ne descend idéalement pas en dessous de 30. Ce score correspond à une probabilité d'erreur de 10^-3 pour chaque paire de base.
+```{r}
+plotQualityProfile(fnFs[1:2])
+```
+Pour le premier graphique, on note un début de décrochement vers 230pb environ. En rajoutant une marge on obtient 240pb.
+
+Même chose pour les Reverse. Cependant, ils sont généralement de moins bonne qualité c'est pour quoi on obtient des troncages plus courts.
+```{r}
+plotQualityProfile(fnRs[1:2])
+```
+Pour ce deuxième graphique, on observe un décrochement vers 200pb, en rajoutant une marge on obtient 220pb.
+
+On crée des objets filtFs et filtRs qui permettront d'associerr les fichiers filtrés selon leur sens. ils se trouveront dans le dossier "filtered". Les fichier se termineront par _F_filt.fastq.gz ou _R_filt.fastq.gz.
+```{r}
+filtFs <- file.path(path, "filtered", paste0(sample.names, "_F_filt.fastq.gz")) 
+filtRs <- file.path(path, "filtered", paste0(sample.names, "_R_filt.fastq.gz"))
+names(filtFs) <- sample.names # on peut créer alors des vecteurs selon le sens des séquences.
+names(filtRs) <- sample.names
+```
+
+On peut alors couper nos séquences selon les résultats des scores de qualité et les filtrer. Habituellement, les séquences sont coupées à 240pb pour les fichiers Forward et  pb pour les Reverse. Ici, nous avons suivi l'étude et utilisé un troncage de 260 et 220pb respectivement. Il faut faire attention à bien respecter le chevauchement des séquences d'au moins 12pb afin que la fusion des paires puissent se faire.
+```{r}
+out <- filterAndTrim(fnFs, filtFs, fnRs, filtRs, truncLen=c(260,220),
+              maxN=0, maxEE=c(2,2), truncQ=2, rm.phix=TRUE,
+              compress=TRUE, multithread=FALSE) 
+head(out) # sort les séquences qui ont été conservées.
+
+# maxM défini le nombre base ambigue autorisée ici 0, maxEE défini le nombre d'erreurs maximum attendues pour chaque séquence. Sous Windows, multithread=FALSE est obligatoire sinon le code ne marche pas.
+```
+
+Puis on peut apprendre le taux d'erreur de séquençage pour notre jeu de données selon le sens (Forward, Reverse).
+```{r}
+errF <- learnErrors(filtFs, multithread=TRUE)
+
+errR <- learnErrors(filtRs, multithread=TRUE)
+```
+
+On ressort alors un graphique  pour visualiser ce taux d'erreur. Plus la ligne noire suit les points, plus le modèle est bon.
+```{r}
+plotErrors(errF, nominalQ=TRUE)
+```
+On observe que les points et la ligne noire se suivent plutôt bien, on peut donc estimer que le modèle fonctionne bien.
+
+La fonction dada() permet de différencier les séquences réelles des erreurs de séquençage selon le sens de lecture. Elle permet aussi d'obtenir les ASV
+```{r}
+dadaFs <- dada(filtFs, err=errF, multithread=TRUE)
+dadaRs <- dada(filtRs, err=errR, multithread=TRUE)
+```
+
+On obtient alors le nombre de séquences uniques avant la différenciation ainsi que le nombre réelle d'ASV.
+```{r}
+dadaFs[[1]]
+```
+D'après ce résultat, on obtient 46ASV.
+
+On peut maintenant fusionner nos séquences F et R grâce au chevauchement afin d'avoir des séquences complètes.
+```{r}
+mergers <- mergePairs(dadaFs, filtFs, dadaRs, filtRs, verbose=TRUE)
+
+head(mergers[[1]]) # on peut observer les résultats.
+```
+
+On peut alors réaliser un tableau de nos séquences fusionnées.
+```{r}
+seqtab <- makeSequenceTable(mergers)
+dim(seqtab) # on extrait les dimensions de notre tableau.
+```
+On obtient bien 130 séquences et 18600 ASV.
+
+On observe la longueur de chacun des ASV.
+```{r}
+table(nchar(getSequences(seqtab)))
+```
+
+On peut ensuite retirer les chimères des nos séquences. C'est là qu'intervient la fonction removeBimeraDenovo. la méthode consensus permet de classer une séquence comme chimérique si elle l'est dans la majorité des échantillons.
+```{r}
+seqtab.nochim <- removeBimeraDenovo(seqtab, method="consensus", multithread=TRUE, verbose=TRUE)
+dim(seqtab.nochim) # le nombre d'ASV après suppression des chimères.
+```
+Ici, 10919  chimères ont été trouvées et retirées.
+
+On calcule alors la part de séquences conservées sans les chimères. Plus la valeur est proche de 1, moins on a trouvé et retiré de chimères. Cela indique un bon séquençage. Si la valeur est faible cela pourrait indiquer un problème dans le traitement des séquences.
+```{r}
+sum(seqtab.nochim)/sum(seqtab)
+```
+83,27% des séquences ont été conservées. Le résultat n'est pas idéal (inférieur à 90%) mais reste acceptable.
+
+```{r}
+getN <- function(x) sum(getUniques(x))
+track <- cbind(out, sapply(dadaFs, getN), sapply(dadaRs, getN), sapply(mergers, getN), rowSums(seqtab.nochim))
+
+colnames(track) <- c("input", "filtered", "denoisedF", "denoisedR", "merged", "nonchim")
+rownames(track) <- sample.names
+head(track)
+```
+
+On télécharge alors la base de données silva afin de réaliser une assignation taxonomique de nos séquences.
+```{bash}
+#wget https://zenodo.org/records/14169026/files/silva_nr99_v138.2_toGenus_trainset.fa.gz
+```
+```{bash}
+#wget https://zenodo.org/records/14169026/files/silva_v138.2_assignSpecies.fa.gz
+```
+
+```{r}
+# On assigne à nos échantillons les différents rangs taxonomiques.
+taxa <- assignTaxonomy(seqtab.nochim, "~/Dada2/Data/filtered/silva_nr99_v138.2_toGenus_trainset.fa.gz", multithread=TRUE)
+```
+
+```{r}
+# On peut créer un tableau taxonomique afin de visualiser les résultats.
+taxa.print <- taxa
+rownames(taxa.print) <- NULL # Pour un affichage plus clair, on peut supprimer les noms des lignes
+
+# On affiche ensuite notre tableau
+head(taxa.print)
+```
+Les six première lignes affichées montre une identification jusqu'au genre; surtout des Endozoicomonas.
+
+Installation phyloseq
+```{r}
+#install.packages("igraph", type = "source")
+```
+
+```{r}
+#BiocManager::install("phyloseq", update = FALSE)
+```
+
+On charge alors Phyloseq et les packages associés et on défini le thème de base.
+
+```{r}
+library(phyloseq); packageVersion("phyloseq")
+library(Biostrings); packageVersion("Biostrings")
+library(ggplot2); packageVersion("ggplot2")
+theme_set(theme_bw())
+```
+```{r}
+library(readr)
+SraRunTable_2_ <- read_csv("SraRunTable(2).csv")
+View(SraRunTable_2_) #  Affiche ce que contient le fichier .csv : host_sex, host_tissue_sampled, ...
+```
+
+```{r}
+# On peut extraire les noms de nos échantillons ainsi que les informations associées
+samples.out <- rownames(seqtab.nochim)
+idx <- match(samples.out, SraRunTable_2_$Run) # on associe chaque échantillon à sa ligne dans le tableau SRA.
+# on défnit ensuite des vecteurs : 
+host_sex <- SraRunTable_2_$host_sex[idx] # le sexe de l'hôte
+host_tissue <- SraRunTable_2_$host_tissue_sampled[idx] # le tissu prélevé
+host_pheno <- SraRunTable_2_$host_phenotype[idx] # si l'hôte était blessé ou non
+Date <- SraRunTable_2_$Collection_Date # la date du prélèvement
+
+# On peut alors créer un tableau qui regroupe clairement ces informations, chaque ligne est une séquence avec son identifiant et chaque colonne une information sur celle-ci.
+samdf <- data.frame(host_sex, host_tissue, host_pheno, Date,
+                    row.names = samples.out)
+
+# On crée des catégories temporelles en fonction du mois de prélèvement.
+samdf$Date  <- as.Date(samdf$Date)
+samdf$Month <- format(samdf$Date, "%m")  # Sortie sous forme de numéros de 1 à 12
+# on crée un vecteur contenant les mois de l'année en français.
+mois_fr <- c("janvier", "février", "mars", "avril", "mai", "juin",
+             "juillet", "août", "septembre", "octobre", "novembre", "décembre")
+# puis on associe ces mois à ceux relevés.
+samdf$Month <- factor(mois_fr[as.integer(format(samdf$Date, "%m"))],
+                      levels = mois_fr)
+ # retire les mois absents
+samdf$Month <- droplevels(samdf$Month)    
+
+# Catégorie en fonction du tissu prélevé
+samdf$host_tissue <- factor(samdf$host_tissue,
+  levels = c("Bell", "Gonads", "Tentacles", "GVC", "Bell wounded"))
+# Relie les données aux séquences
+rownames(samdf) <- samples.out
+```
+
+
+On construit alors un objet phyloseq avec les informations précédemment relevées.
+```{r}
+ps <- phyloseq(otu_table(seqtab.nochim, taxa_are_rows=FALSE),
+               sample_data(samdf),
+               tax_table(taxa))
+
+dna <- Biostrings::DNAStringSet(taxa_names(ps)) # les séquences ADN sont regroupées dans un objet DNA.
+names(dna) <- taxa_names(ps)
+ps <- merge_phyloseq(ps, dna)
+taxa_names(ps) <- paste0("ASV", seq(ntaxa(ps))) # on remplace les noms des ASV par des noms courts.
+
+# Affiche le contenu
+ps
+```
+On affiche alors nos données : nombre d'OTU, la présence effective des séquences ADN etc.
+
+```{r}
+# On crée un graphique pour observer la diversité alpha
+plot_richness(ps, x = "host_tissue", measures = c("Shannon", "Simpson"), color = "host_tissue") +
+  labs(x = "Indices de Shannon et de Simpson selon le tissu prélevé", color = "Tissu prélevé")
+# Shannon nous permet d'observer l'abondance.
+# Simpson nous permet d'obsesrver la diversité à partir de la dominance des séquences.
+
+```
+Pour l'indice de Shannon, on remarque une diversité plus élevée pour l'ombrelle que pour les autres tissus. Les tentacules et les cavités gastroventriculaires paraissent relativement proches.
+Concernant l'indice de Simpson, les résultats sont proches de 1 pour tous les tissus. On ne peut pas vraiment dire si des taxons dominent.
+
+```{r}
+plot_richness(ps, x = "Month", measures = c("Shannon", "Simpson"), color = "Month") +
+  labs(x = "Indices de Shannon et de Simpson selon le mois de prélèvement",
+       color = "Mois de prélèvement")
+```
+En utilisant le même procédé pour les mois, on note une diversité plus élevée pour le mois de juin que pour les deux autres. De plus, le mois de juillet semble avoir la diversité la plus basse.
+Enfin, pour l'indice de Simpson, tous les mois de prélèvement sont proche de 1, on ne peut donc pas conclure sur la dominance ou non.
+
+```{r}
+# on crée une fonction afin de transformer l'abondance en proportion pour comparer les compositions microbiennes de manière indépendante du nombre de lecture.
+ps.prop <- transform_sample_counts(ps, function(otu) otu/sum(otu))
+
+# On calcule la différence de composition entre communauté avec la distance Bray.
+ord.nmds.bray <- ordinate(ps.prop, method="NMDS", distance="bray")
+```
+
+```{r}
+# On sort le graphique correspondant, plus les communautés sont proches plus elles sont similaires. On rajoute une éllipse afin que les résultats soient plus clairs.
+
+plot_ordination(ps.prop, ord.nmds.bray, color = "host_tissue", title = "Bray NMDS") +
+  stat_ellipse(type = "norm", linetype = 2) +
+  theme_bw()
+```
+On peut remarquer que l'ombrelle paraît plus différente des autres tissus. Au contraire, les gonades, tentacules et cavités gastrovasculaires se superposent grandement.
+
+```{r}
+plot_ordination(ps.prop, ord.nmds.bray, color = "Month", title = "Bray NMDS") +
+  stat_ellipse(type = "norm", linetype = 2) +
+  theme_bw()
+```
+En refaisant la même chose pour les mois, on observe une forte superposition des éllipses. Un seul point du mois de février est complètement isolé. De par la forme de l'éllipse, le mois de juillet parait plus différent des deux autres.
+
+On représente alors graphiquement l'abondance des 20 ASV les plus présents en les classant par genre et selon le mois ainsi que le tissu de prélèvement.
+```{r}
+# les 20 ASV les plus abondants
+top20 <- names(sort(taxa_sums(ps), decreasing = TRUE))[1:20] # ils sont triés par ordre décroissant.
+
+# passage en proportions, puis on ne garde que ces 20 ASV
+ps.top20 <- transform_sample_counts(ps, function(OTU) OTU / sum(OTU))
+ps.top20 <- prune_taxa(top20, ps.top20)
+
+ps.top20                              # affiche un objet phyloseq avec 20 taxa
+colnames(sample_data(ps.top20))       # contient "Month" et "host_tissue"
+plot_bar(ps.top20, x = "Month", fill = "Genus") +
+  geom_bar(aes(color = Genus, fill = Genus), stat = "identity", position = "stack") +
+  scale_color_discrete(guide = "none") +
+  facet_grid(. ~ host_tissue) + labs(title = "Evolution des 20 ASV les plus représentés par genre selon le mois de prélèvement et le tissu",
+       x = "Mois",
+       y = "Abondance relative moyenne (%)",
+       fill = "Genre")
+```
+
+On observe que trois genres sont très représentés : Candidatus, Endozoicomonas et Tenacibaculum. On remarque d'ailleurs une très forte présence d'Endozoicomonas de manière générale mais surtout dans les tentacules au mois de Juillet. A l'inverse, les Tenacibaculum sont les moins présents et sont même absents sur certains mois et dans certains tissus. On peut citer par exemple son absence au mois de Juin au niveau de l'ombrelle ou encore dans les tentacules au mois de Juillet. 
+
+Ces graphiques rejoignent les autres, notamment l'indice Shannon. En effet, ils semblent disposer d'une plus faible diversité. Cela doit cependant être démontré par des tests statistiques.
